@@ -1,240 +1,168 @@
 import OMAReductions.R_ComplexityTheory_P_ne_NP_R1_H2_R2_H2_R1_H2_R1_H1_R1
 
-/-!
-The input encoding supplies exactly three symbols per vertex. Counting these
-symbols gives the last variable index. For each index in descending order,
-the machine prepends the terminator, sign and first unary mark, then copies
-the remaining marks while moving the counter to the empty input stack.
-Restoring the counter leaves it one shorter for the next literal.
--/
+/-! Symmetric ping-pong FinTM2 proof for vertex-clause polynomial-time computability. -/
 
-namespace OMA.VertexClauses
+-- Credit: @eereer
+
+namespace OMA.PingPongVertexClauses
 
 open Turing ComplexityTheory BitstringEncoding
 
-private def pushBit (b : Bool) (next : TM2.Stmt (fun _ : Fin 3 => Bool) (Fin 4) (Option Bool)) :
-    TM2.Stmt (fun _ : Fin 3 => Bool) (Fin 4) (Option Bool) :=
+private abbrev Stmt := TM2.Stmt (fun _ : Fin 3 => Bool) (Bool × Bool) (Option Bool)
+
+private def src (d : Bool) : Fin 3 := bif d then 1 else 0
+private def dst (d : Bool) : Fin 3 := bif d then 0 else 1
+
+private def pushBit (b : Bool) (next : Stmt) : Stmt :=
   .push 2 (fun _ => false) (.push 2 (fun _ => b) (.push 2 (fun _ => true) next))
 
-private def prog (q : Fin 4) : TM2.Stmt (fun _ : Fin 3 => Bool) (Fin 4) (Option Bool) :=
-  if q = 0 then
-    .pop 0 (fun _ o => o) <| .branch Option.isSome
-      (.push 1 (fun _ => true) <| .load (fun _ => none) <| .goto fun _ => 0)
-      (.goto fun _ => 1)
-  else if q = 1 then
-    .pop 1 (fun _ o => o) <| .branch Option.isSome
-      (pushBit false <| pushBit true <| pushBit true <| .load (fun _ => none) <| .goto fun _ => 2)
+private def prog : Bool × Bool → Stmt
+  | (d, false) =>
+    .pop (src d) (fun _ o => o) <| .branch Option.isSome
+      (pushBit false <| pushBit true <| pushBit true <| .load (fun _ => none) <| .goto fun _ => (d, true))
       .halt
-  else if q = 2 then
-    .pop 1 (fun _ o => o) <| .branch Option.isSome
-      (.push 0 (fun _ => true) <| pushBit true <| .load (fun _ => none) <| .goto fun _ => 2)
-      (.goto fun _ => 3)
-  else
-    .pop 0 (fun _ o => o) <| .branch Option.isSome
-      (.push 1 (fun _ => true) <| .load (fun _ => none) <| .goto fun _ => 3)
-      (.goto fun _ => 1)
+  | (d, true) =>
+    .pop (src d) (fun _ o => o) <| .branch Option.isSome
+      (.push (dst d) (fun _ => true) <| pushBit true <| .load (fun _ => none) <| .goto fun _ => (d, true))
+      (.goto fun _ => (!d, false))
 
 private abbrev M : FinTM2 :=
   { K := Fin 3
     k₀ := 0
     k₁ := 2
     Γ := fun _ => Bool
-    Λ := Fin 4
-    main := 0
+    Λ := Bool × Bool
+    main := (false, false)
     σ := Option Bool
     initialState := none
     m := prog }
 
-private def tapes (a b c : List Bool) (i : Fin 3) :=
-  if i = 0 then a else if i = 1 then b else c
+private def tapes (d : Bool) (a b o : List Bool) (i : Fin 3) :=
+  if i = src d then a else if i = dst d then b else o
 
-private def cfg (q : Option (Fin 4)) (a b c : List Bool) : M.Cfg :=
-  ⟨q, none, tapes a b c⟩
+private def cfg (q : Option (Bool × Bool)) (d : Bool) (a b o : List Bool) : M.Cfg :=
+  ⟨q, none, tapes d a b o⟩
 
-private def enc (x : List Bool) := bitEncode x
+private def haltCfg (o : List Bool) : M.Cfg :=
+  cfg none false [] [] o
 
 private lemma enc_cons (x : List Bool) (b : Bool) :
-    enc (b :: x) = true :: b :: false :: enc x := rfl
+    bitEncode (b :: x) = true :: b :: false :: bitEncode x := rfl
 
-private lemma scan_step (a b : List Bool) (v : Bool) :
-    M.step (cfg (some 0) (v :: a) b []) = some (cfg (some 0) a (true :: b) []) := by
-  show some (TM2.stepAux (prog 0) none (tapes (v :: a) b [])) = _
-  simp [prog, TM2.stepAux, tapes, cfg]
-  congr 2
-  funext i
-  fin_cases i <;> rfl
+private lemma start_step (d v : Bool) (a x : List Bool) :
+    M.step (cfg (some (d, false)) d (v :: a) [] (bitEncode x)) =
+      some (cfg (some (d, true)) d a [] (bitEncode (true :: true :: false :: x))) := by
+  show some (TM2.stepAux (prog (d, false)) none (tapes d (v :: a) [] (bitEncode x))) = _
+  cases d <;> (simp [prog, pushBit, TM2.stepAux, tapes, cfg, src, dst, enc_cons]; congr 2; funext i; fin_cases i <;> rfl)
 
-private lemma start_step (b x : List Bool) :
-    M.step (cfg (some 1) [] (true :: b) (enc x)) =
-      some (cfg (some 2) [] b (enc (true :: true :: false :: x))) := by
-  show some (TM2.stepAux (prog 1) none (tapes [] (true :: b) (enc x))) = _
-  simp [prog, pushBit, TM2.stepAux, tapes, cfg, enc_cons]
-  congr 2
-  funext i
-  fin_cases i <;> rfl
+private lemma start_end (d : Bool) (o : List Bool) :
+    M.step (cfg (some (d, false)) d [] [] o) = some (haltCfg o) := by
+  show some (TM2.stepAux (prog (d, false)) none (tapes d [] [] o)) = _
+  cases d <;> (simp [prog, TM2.stepAux, tapes, cfg, haltCfg, src]; congr 2; funext i; fin_cases i <;> rfl)
 
-private lemma scan_end (b : List Bool) :
-    M.step (cfg (some 0) [] b []) = some (cfg (some 1) [] b []) := by
-  show some (TM2.stepAux (prog 0) none (tapes [] b [])) = _
-  simp [prog, TM2.stepAux, tapes, cfg]
-  congr 2
-  funext i
-  fin_cases i <;> rfl
+private lemma copy_step (d v : Bool) (a b x : List Bool) :
+    M.step (cfg (some (d, true)) d (v :: a) b (bitEncode x)) =
+      some (cfg (some (d, true)) d a (true :: b) (bitEncode (true :: x))) := by
+  show some (TM2.stepAux (prog (d, true)) none (tapes d (v :: a) b (bitEncode x))) = _
+  cases d <;> (simp [prog, pushBit, TM2.stepAux, tapes, cfg, src, dst, enc_cons]; congr 2; funext i; fin_cases i <;> rfl)
 
-private lemma start_end (x : List Bool) :
-    M.step (cfg (some 1) [] [] x) = some (cfg none [] [] x) := by
-  show some (TM2.stepAux (prog 1) none (tapes [] [] x)) = _
-  simp [prog, TM2.stepAux, tapes, cfg]
-  congr 2
-  funext i
-  fin_cases i <;> rfl
+private lemma copy_end (d : Bool) (b o : List Bool) :
+    M.step (cfg (some (d, true)) d [] b o) = some (cfg (some (!d, false)) (!d) b [] o) := by
+  show some (TM2.stepAux (prog (d, true)) none (tapes d [] b o)) = _
+  cases d <;> (simp [prog, TM2.stepAux, tapes, cfg, src, dst]; congr 2; funext i; fin_cases i <;> rfl)
 
-private lemma copy_step (a b x : List Bool) :
-    M.step (cfg (some 2) a (true :: b) (enc x)) = some (cfg (some 2) (true :: a) b (enc (true :: x))) := by
-  show some (TM2.stepAux (prog 2) none (tapes a (true :: b) (enc x))) = _
-  simp [prog, TM2.stepAux, tapes, cfg, pushBit, enc_cons]
-  congr 2
-  funext i
-  fin_cases i <;> rfl
-
-private lemma copy_end (a x : List Bool) :
-    M.step (cfg (some 2) a [] x) = some (cfg (some 3) a [] x) := by
-  show some (TM2.stepAux (prog 2) none (tapes a [] x)) = _
-  simp [prog, TM2.stepAux, tapes, cfg]
-  congr 2
-  funext i
-  fin_cases i <;> rfl
-
-private lemma restore_step (a b x : List Bool) :
-    M.step (cfg (some 3) (true :: a) b x) = some (cfg (some 3) a (true :: b) x) := by
-  show some (TM2.stepAux (prog 3) none (tapes (true :: a) b x)) = _
-  simp [prog, TM2.stepAux, tapes, cfg]
-  congr 2
-  funext i
-  fin_cases i <;> rfl
-
-private lemma restore_end (b x : List Bool) :
-    M.step (cfg (some 3) [] b x) = some (cfg (some 1) [] b x) := by
-  show some (TM2.stepAux (prog 3) none (tapes [] b x)) = _
-  simp [prog, TM2.stepAux, tapes, cfg]
-  congr 2
-  funext i
-  fin_cases i <;> rfl
-
-/-- Exact elapsed time, with no padding after the halt instruction. -/
 private def ticks (k : ℕ) (s t : M.Cfg) : Prop :=
   (flip bind M.step)^[k] (some s) = some t
 
 private lemma join {i j : ℕ} {s t u : M.Cfg} (h : ticks i s t) (g : ticks j t u) :
-    ticks (i+j) s u := by
+    ticks (i + j) s u := by
   unfold ticks at *
   rw [add_comm, Function.iterate_add_apply, h, g]
 
 private lemma single {s t : M.Cfg} (h : M.step s = some t) : ticks 1 s t := h
 
-private def marks (k : ℕ) := List.replicate k true
-
-private lemma scan (a : List Bool) (j : ℕ) :
-    ticks (a.length+1) (cfg (some 0) a (marks j) [])
-      (cfg (some 1) [] (marks (a.length+j)) []) := by
-  induction a generalizing j with
-  | nil =>
-    rw [List.length_nil, zero_add j]
-    exact single (scan_end _)
+private lemma copyMarks (d : Bool) (a b x : List Bool) :
+    ticks (a.length + 1) (cfg (some (d, true)) d a b (bitEncode x))
+      (cfg (some (!d, false)) (!d) (List.replicate a.length true ++ b) []
+        (bitEncode (List.replicate a.length true ++ x))) := by
+  induction a generalizing b x with
+  | nil => exact single (copy_end d b _)
   | cons v a ih =>
-    have h := join (single (scan_step a (marks j) v)) (ih (j+1))
-    rw [List.length_cons, show a.length+1+j = a.length+(j+1) by omega,
-      show a.length+1+1 = 1+(a.length+1) by omega]
+    have h := join (single (copy_step d v a b x)) (ih (true :: b) (true :: x))
+    have e1 : List.replicate a.length true ++ true :: b = List.replicate (a.length + 1) true ++ b := by
+      rw [List.replicate_succ', List.append_assoc]; rfl
+    have e2 : List.replicate a.length true ++ true :: x = List.replicate (a.length + 1) true ++ x := by
+      rw [List.replicate_succ', List.append_assoc]; rfl
+    rw [e1, e2] at h
+    rw [List.length_cons, show a.length + 1 + 1 = 1 + (a.length + 1) by omega]
     exact h
 
-private lemma restore (k j : ℕ) (x : List Bool) :
-    ticks (k+1) (cfg (some 3) (marks k) (marks j) x)
-      (cfg (some 1) [] (marks (k+j)) x) := by
-  induction k generalizing j with
-  | zero =>
-    rw [zero_add j]
-    exact single (restore_end _ _)
-  | succ k ih =>
-    have h := join (single (restore_step (marks k) (marks j) x)) (ih (j+1))
-    rw [show k.succ+j = k+(j+1) by omega, show k.succ+1 = 1+(k+1) by omega]
-    exact h
+private def T : ℕ → ℕ
+  | 0 => 1
+  | k + 1 => T k + k + 2
 
-private lemma copyMarks (k j : ℕ) (x : List Bool) :
-    ticks (k+1) (cfg (some 2) (marks j) (marks k) (enc x))
-      (cfg (some 3) (marks (k+j)) [] (enc (marks k ++ x))) := by
-  induction k generalizing j x with
-  | zero =>
-    rw [zero_add j]
-    exact single (copy_end _ _)
-  | succ k ih =>
-    have h := join (single (copy_step (marks j) (marks k) x)) (ih (j+1) (true :: x))
-    have e : marks k ++ true :: x = marks (k+1) ++ x := by
-      rw [← List.singleton_append, ← List.append_assoc]
-      unfold marks
-      rw [List.replicate_add]
-      rfl
-    rw [e] at h
-    rw [show k.succ+j = k+(j+1) by omega, show k.succ+1 = 1+(k+1) by omega]
-    exact h
+private lemma T_le (k : ℕ) : T k ≤ (k + 1) ^ 2 := by
+  induction k with
+  | zero => decide
+  | succ k ih => simp only [T]; nlinarith
 
-private def lit (i : ℕ) := (true :: marks i) ++ [false]
-
-private def block (u : ℕ) := lit (1+3*u) ++ lit (2+3*u) ++ lit (3+3*u)
-
-private def stream (n : ℕ) := (List.range n).flatMap fun i => lit (i+1)
+private def lit (i : ℕ) := (true :: List.replicate i true) ++ [false]
+private def block (u : ℕ) := lit (1 + 3 * u) ++ lit (2 + 3 * u) ++ lit (3 + 3 * u)
+private def stream (n : ℕ) := (List.range n).flatMap fun i => lit (i + 1)
 
 private lemma group_three (n : ℕ) :
-    stream (3*n) = (List.range n).flatMap block := by
+    stream (3 * n) = (List.range n).flatMap block := by
   induction n with
   | zero => rfl
   | succ n ih =>
     rw [Nat.mul_succ, List.range_succ, List.flatMap_append, ← ih]
     simp only [stream, List.range_succ, List.flatMap_append, List.flatMap_cons,
       List.flatMap_nil, List.append_nil, List.append_assoc, block]
-    rw [show 1+3*n = 3*n+1 by omega, show 2+3*n = 3*n+1+1 by omega,
-      show 3+3*n = 3*n+1+1+1 by omega]
+    rw [show 1 + 3 * n = 3 * n + 1 by omega, show 2 + 3 * n = 3 * n + 1 + 1 by omega,
+      show 3 + 3 * n = 3 * n + 1 + 1 + 1 by omega]
 
-/-- With k marks left, prepend literals 1 through k to an arbitrary suffix. -/
-private lemma emit (k : ℕ) (x : List Bool) :
-    ticks ((k+1)^2) (cfg (some 1) [] (marks k) (enc x))
-      (cfg none [] [] (enc (stream k ++ x))) := by
-  induction k generalizing x with
-  | zero => exact single (start_end _)
+private lemma emit (k : ℕ) (d : Bool) (a x : List Bool) (ha : a.length = k) :
+    ticks (T k) (cfg (some (d, false)) d a [] (bitEncode x))
+      (haltCfg (bitEncode (stream k ++ x))) := by
+  induction k generalizing d a x with
+  | zero =>
+    obtain rfl : a = [] := List.eq_nil_of_length_eq_zero ha
+    exact single (start_end d _)
   | succ k ih =>
-    have a := single (start_step (marks k) x)
-    have b := copyMarks k 0 (true :: true :: false :: x)
-    have e : marks k ++ true :: true :: false :: x = lit (k+1) ++ x := by
-      have hm : marks (k+1+1) = marks k ++ [true,true] := by
-        change List.replicate (k+2) true = _
-        rw [List.replicate_add]
-        rfl
-      change _ = (marks (k+1+1) ++ [false]) ++ x
-      rw [hm]
-      simp
-    rw [e] at b
-    have c := restore k 0 (enc (lit (k+1) ++ x))
-    have d := ih (lit (k+1) ++ x)
-    have h := join (join (join a b) c) d
-    rw [show (k.succ+1)^2 = 1+(k+1)+(k+1)+(k+1)^2 by rw [Nat.succ_eq_add_one]; ring]
-    have hs : stream k.succ ++ x = stream k ++ (lit (k+1) ++ x) := by
-      simp [stream, List.range_succ]
-    rw [hs]
-    exact h
+    cases a with
+    | nil => simp at ha
+    | cons v a =>
+      simp only [List.length_cons, Nat.succ.injEq] at ha
+      have h1 := single (start_step d v a x)
+      have h2 := copyMarks d a [] (true :: true :: false :: x)
+      have e : List.replicate a.length true ++ true :: true :: false :: x = lit (k + 1) ++ x := by
+        subst ha
+        have hm : List.replicate (a.length + 2) true = List.replicate a.length true ++ [true, true] := by
+          rw [List.replicate_add]; rfl
+        change _ = (List.replicate (a.length + 2) true ++ [false]) ++ x
+        rw [hm]; simp
+      rw [List.append_nil, e] at h2
+      have h3 := ih (!d) (List.replicate a.length true) (lit (k + 1) ++ x) (by simp [ha])
+      have h := join (join h1 h2) h3
+      have hs : stream (k + 1) ++ x = stream k ++ (lit (k + 1) ++ x) := by
+        simp [stream, List.range_succ]
+      rw [hs, show T (k + 1) = 1 + (a.length + 1) + T k by simp only [T]; omega]
+      exact h
 
-private lemma input_size (x : List Bool) : (enc x).length = 3*x.length := by
+private lemma input_size (x : List Bool) : (bitEncode x).length = 3 * x.length := by
   induction x with
   | nil => rfl
   | cons b t ih => rw [enc_cons]; simp only [List.length_cons, ih]; omega
 
-private lemma init_eq (x : List Bool) : initList M x = cfg (some 0) x [] [] := by
+private lemma init_eq (x : List Bool) : initList M x = cfg (some (false, false)) false x [] [] := by
   unfold initList cfg
   congr 1
   funext i
   change Fin 3 at i
   fin_cases i <;> rfl
 
-private lemma halt_eq (x : List Bool) : haltList M x = cfg none [] [] x := by
-  unfold haltList cfg
+private lemma halt_eq (x : List Bool) : haltList M x = haltCfg x := by
+  unfold haltList haltCfg cfg
   congr 1
   funext i
   change Fin 3 at i
@@ -244,26 +172,27 @@ theorem timed : IsPolyTime (fun x : List Bool => (List.range x.length).flatMap b
   refine ⟨{ tm := M
             inputAlphabet := Equiv.refl Bool
             outputAlphabet := Equiv.refl Bool
-            time := Polynomial.X + 1 + (Polynomial.X + 1)^2
+            time := (Polynomial.X + 1) ^ 2
             outputsFun := fun x => ?_ }⟩
-  have run := join (scan (enc x) 0) (emit (enc x).length [])
+  have run := emit (bitEncode x).length false (bitEncode x) [] rfl
   rw [List.append_nil, input_size, group_three] at run
   have io (z : List Bool) : List.map (Equiv.refl Bool).invFun
-      ((toEncoding (α := List Bool)).encode z) = enc z := by
-    change List.map id (enc z) = _
+      ((toEncoding (α := List Bool)).encode z) = bitEncode z := by
+    change List.map id (bitEncode z) = _
     exact List.map_id _
   rw [io, io]
   apply Classical.choice
-  refine ⟨⟨⟨3*x.length+1+(3*x.length+1)^2, ?_⟩, ?_⟩⟩
+  refine ⟨⟨⟨T (3 * x.length), ?_⟩, ?_⟩⟩
   · rw [init_eq, Option.map_some, halt_eq]
-    exact run
-  · change _ ≤ (Polynomial.X + 1 + (Polynomial.X + 1)^2 : Polynomial ℕ).eval (enc x).length
-    simp [input_size]
+    change ticks _ _ _
+    simpa [input_size, show bitEncode ([] : List Bool) = [] from rfl] using run
+  · change T (3 * x.length) ≤ ((Polynomial.X + 1) ^ 2 : Polynomial ℕ).eval (bitEncode x).length
+    simpa [input_size] using T_le (3 * x.length)
 
-end OMA.VertexClauses
+end OMA.PingPongVertexClauses
 
 theorem OMA.solution : OMA.R_ComplexityTheory_P_ne_NP_R1_H2_R2_H2_R1_H2_R1_H1_R1.H2 := by
   unfold OMA.R_ComplexityTheory_P_ne_NP_R1_H2_R2_H2_R1_H2_R1_H1_R1.H2
   dsimp only
   simp only [List.flatMap_map]
-  exact OMA.VertexClauses.timed
+  exact OMA.PingPongVertexClauses.timed
